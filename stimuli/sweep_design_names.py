@@ -14,6 +14,8 @@ Designs
     harmonic_sweep_armB      harmonic sweeps with silences, 3 rates x 4 tones x 2 ISIs
     harmonic_tau_setA        static harmonic tones, Kim-grid set A (8 tone/ISI conditions) x 3 f0 = 24 trials, tau probe
                              (stimuli/render_harmonic_tau_wavs.py, run orders in stimuli/sweep_design_harmonic_complex.py)
+    narrowband_tau_test      THROWAWAY test: 3-ERB noise bursts at 210/670/1640 Hz x 4 tone/ISI conditions x 2 = 24 trials;
+                             compares template amplitude with harmonic_tau_setA (stimuli/render_narrowband_tau_wavs.py)
 
 The label of a design (``design_label``) is what plots and result metadata show, so that "armA" is never the only
 thing a reader sees. This module has no heavy imports (no numpy, no pipeline), so the cochlea runner, the renderer and
@@ -28,8 +30,9 @@ TAU_DESIGN_PREFIX = "harmonic_tau_set"
 TAU_SET_LETTERS = ("A",)             # set B (stimuli/render_harmonic_tau_wavs.py) is a saved candidate, not a design yet
 
 TAU_DESIGN_NAMES = tuple(f"{TAU_DESIGN_PREFIX}{letter}" for letter in TAU_SET_LETTERS)
+NARROWBAND_TAU_DESIGN_NAME = "narrowband_tau_test"      # throwaway amplitude test (stimuli/render_narrowband_tau_wavs.py)
 DESIGN_NAMES = ((ERB_DESIGN_NAME,) + tuple(f"{HARMONIC_DESIGN_PREFIX}{layout}" for layout in HARMONIC_LAYOUT_COUNTS)
-                + TAU_DESIGN_NAMES)
+                + TAU_DESIGN_NAMES + (NARROWBAND_TAU_DESIGN_NAME,))
 DEFAULT_DESIGN_NAME = ERB_DESIGN_NAME
 
 
@@ -53,6 +56,8 @@ def design_label(name: str) -> str:
         return "ERB 3 bands x 8 rates (continuous sweeps)"
     if name in TAU_DESIGN_NAMES:
         return f"Harmonic tones, Kim-grid set {name[len(TAU_DESIGN_PREFIX):]} x 3 f0 (tone/ISI, tau probe)"
+    if name == NARROWBAND_TAU_DESIGN_NAME:
+        return "Narrowband noise bursts (3 ERB) at 3 centres x 4 tone/ISI conditions x 2 (tau test)"
     counts = HARMONIC_LAYOUT_COUNTS[name[len(HARMONIC_DESIGN_PREFIX):]]
     return f"Harmonic sweeps: {N_RATES} rates x {counts['n_tones']} tones x {counts['n_isis']} ISIs"
 

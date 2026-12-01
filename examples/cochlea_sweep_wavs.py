@@ -68,6 +68,12 @@ TAU_NAME_PATTERN = re.compile(
     r"^(?P<design>harmonic_tau_set[A-Z])_(?P<index>\d{2})"
     r"_f0(?P<f0_hz>\d+(?:\.\d+)?)hz_dur(?P<tone_ms>\d+)ms_isi(?P<isi_ms>\d+)ms"
 )
+# Narrowband tau test: <design>_<index>_fc<centre hz>hz_dur<ms>ms_isi<ms>ms, e.g.
+#   narrowband_tau_test_01_fc250hz_dur500ms_isi500ms.wav
+NARROWBAND_TAU_NAME_PATTERN = re.compile(
+    r"^(?P<design>narrowband_tau_test)_(?P<index>\d{2})"
+    r"_fc(?P<fc_hz>\d+(?:\.\d+)?)hz_dur(?P<tone_ms>\d+)ms_isi(?P<isi_ms>\d+)ms"
+)
 TONE_ISI_TRIAL_DURATION_S = 20.0
 TONE_ISI_LOWER_HZ = 125.0     # every tone sweeps the full band (f0 of the harmonic complex)
 TONE_ISI_UPPER_HZ = 800.0
@@ -123,6 +129,20 @@ def parse_sweep_filename(filename: str) -> dict:
             "f0_hz": float(tau_match.group("f0_hz")),
             "tone_ms": float(tau_match.group("tone_ms")),
             "isi_ms": float(tau_match.group("isi_ms")),
+            "trial_duration_s": TONE_ISI_TRIAL_DURATION_S,
+        }
+    narrowband_match = NARROWBAND_TAU_NAME_PATTERN.match(filename)
+    if narrowband_match is not None:
+        design = check_design_name(narrowband_match.group("design"))
+        return {
+            "stimulus_type": "narrowband_tau_bursts",
+            "design": design,
+            "design_label": design_label(design),
+            "condition_index": int(narrowband_match.group("index")),
+            "carrier": "noise_3erb",
+            "centre_hz": float(narrowband_match.group("fc_hz")),
+            "tone_ms": float(narrowband_match.group("tone_ms")),
+            "isi_ms": float(narrowband_match.group("isi_ms")),
             "trial_duration_s": TONE_ISI_TRIAL_DURATION_S,
         }
     tone_isi_match = TONE_ISI_NAME_PATTERN.match(filename)

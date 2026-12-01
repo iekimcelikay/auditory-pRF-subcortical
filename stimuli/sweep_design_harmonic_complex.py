@@ -42,8 +42,15 @@ from stimuli.sweep_design_centered import (
     TRIAL_DURATION_S,
 )
 from stimuli.render_harmonic_tau_wavs import F0S_HZ_DEFAULT, trial_conditions as tau_trial_conditions, wav_stem as tau_wav_stem
+from stimuli.render_narrowband_tau_wavs import (
+    CENTRES_HZ_DEFAULT,
+    N_REPETITIONS as NARROWBAND_N_REPETITIONS,
+    trial_conditions as narrowband_trial_conditions,
+    wav_stem as narrowband_wav_stem,
+)
 from stimuli.sweep_design_names import (
     HARMONIC_LAYOUT_COUNTS,
+    NARROWBAND_TAU_DESIGN_NAME,
     TAU_DESIGN_PREFIX,
     TAU_SET_LETTERS,
     harmonic_design_name,
@@ -136,3 +143,25 @@ class HarmonicTauRunDesign(HarmonicSweepRunDesign):
         self.name = f"{TAU_DESIGN_PREFIX}{set_letter}"
         self.conditions = tau_trial_conditions(set_letter, f0s_hz)
         self._seq_id_by_index = {c["index"]: tau_wav_stem(set_letter, c) for c in self.conditions}
+
+
+class NarrowbandTauRunDesign(HarmonicSweepRunDesign):
+    """Run orders of the narrowband tau TEST (3-ERB noise bursts, stimuli/render_narrowband_tau_wavs.py).
+
+    Same run structure as the harmonic designs (opening blank + 24 trials + 8 nulls, shuffled, x 20 s + closing blank =
+    652.8 s); the 24 trials are the 4 timing conditions at each of the 3 centre frequencies, twice. The soundfileid of a
+    trial is its WAV stem, e.g. narrowband_tau_test_01_fc250hz_dur500ms_isi500ms.
+
+    Parameters
+    ----------
+    centres_hz : sequence of float
+        Centre frequencies; must match the ones the WAVs were rendered with.
+    n_repetitions : int
+        Repetitions of the 12 (centre, condition) pairs; must match the WAVs.
+    """
+
+    def __init__(self, centres_hz=CENTRES_HZ_DEFAULT, n_repetitions: int = NARROWBAND_N_REPETITIONS):
+        self.layout = "narrowband"
+        self.name = NARROWBAND_TAU_DESIGN_NAME
+        self.conditions = narrowband_trial_conditions(centres_hz, n_repetitions)
+        self._seq_id_by_index = {c["index"]: narrowband_wav_stem(c) for c in self.conditions}

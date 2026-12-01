@@ -61,6 +61,12 @@ def get_design(name: str = DEFAULT_DESIGN_NAME) -> SweepDesign:
         run_orders = {"build_run_design": harmonic.build_run_design,
                       "total_run_duration_s": harmonic.total_run_duration_s,
                       "SILENCE_SEQ_ID": harmonic.SILENCE_SEQ_ID, "TR_S": harmonic.TR_S}
+    elif name == names.NARROWBAND_TAU_DESIGN_NAME:
+        from stimuli.sweep_design_harmonic_complex import NarrowbandTauRunDesign
+        narrowband = NarrowbandTauRunDesign()
+        run_orders = {"build_run_design": narrowband.build_run_design,
+                      "total_run_duration_s": narrowband.total_run_duration_s,
+                      "SILENCE_SEQ_ID": narrowband.SILENCE_SEQ_ID, "TR_S": narrowband.TR_S}
     else:
         from stimuli.sweep_design_harmonic_complex import HarmonicSweepRunDesign
         harmonic = HarmonicSweepRunDesign(name[-1])
