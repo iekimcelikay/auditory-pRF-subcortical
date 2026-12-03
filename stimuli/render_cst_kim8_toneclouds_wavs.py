@@ -22,10 +22,14 @@ exactly 1200 frames = 20 s of identical [tone, ISI] blocks, the trailing silence
 
 Condition 9 of Kim et al. (a single 5 s stimulus) is not used (tone and ISI <= 1000 ms).
 
-Filenames keep the repo's tone-cloud convention, with the fractional timings as decimal tokens (the pipeline reads
-dur / isi from the filename and ``timing_utils.parse_timing`` accepts decimals):
-    tonecloud{band:02d}_fc{centre}hz_dur{ms}ms_isi{ms}ms_numtones{N}.wav      e.g. dur133.333ms_isi33.333ms
-    tonecloud00_dur0ms_isi0ms.wav                                              silence (null trial), sorts first
+Filenames follow the harmonic-tau / sweep designs (stimuli/render_harmonic_tau_wavs.py): <design>_<index>_..., the
+index 01-24 running band by band and, within a band, Kim condition 1-8; silence_20s.wav is the null trial and sorts
+last (the 25th WAV, index 24 of the cochlea job). The fractional timings are decimal tokens (the pipeline reads dur /
+isi from the filename and ``timing_utils.parse_timing`` accepts decimals; the exact samples are in design_info.json):
+    cst_kim8_toneclouds_<index>_fc<centre hz>hz_dur<ms>ms_isi<ms>ms.wav   e.g. cst_kim8_toneclouds_01_fc572hz_dur133.333ms_isi33.333ms.wav
+    silence_20s.wav
+The cochlea job is the shared one: DESIGN=cst_kim8_toneclouds sbatch slurm_scripts/batch_cochlea_sweep_cfbatch.slurm
+(examples/cochlea_sweep_wavs.py parses these names; stimuli/sweep_design_names.py knows the design).
 
 Every (band, condition) has its own frequency seed (band * 100000 + condition index): the old sampler
 ``sample_all_conditions`` keys on the tone duration alone, which would give conditions 1-3 (all 133.333 ms tones)
@@ -86,7 +90,7 @@ SAMPLES_PER_FRAME = SAMPLE_RATE_HZ // FRAME_RATE_HZ
 TRIAL_DURATION_S = 20.0
 TRIAL_SAMPLES = int(TRIAL_DURATION_S * SAMPLE_RATE_HZ)
 KIM_CONDITION_FRAMES = ((8, 2), (8, 12), (8, 52), (2, 8), (12, 8), (52, 8), (16, 4), (48, 12))   # (tone, ISI) frames
-SILENCE_FILENAME = "tonecloud00_dur0ms_isi0ms.wav"
+SILENCE_FILENAME = "silence_20s.wav"
 SEED_STRIDE_PER_BAND = 100_000
 
 
@@ -119,11 +123,15 @@ def format_ms_token(duration_ms: float) -> str:
     return f"{duration_ms:.3f}".rstrip("0").rstrip(".")
 
 
-def tonecloud_filename(band_index: int, center_hz: float, condition: dict) -> str:
-    """Tone-cloud filename with decimal dur / isi tokens, e.g. tonecloud01_fc572hz_dur133.333ms_isi33.333ms_numtones120.wav."""
-    return (f"tonecloud{band_index + 1:02d}_fc{int(round(center_hz))}hz"
-            f"_dur{format_ms_token(condition['tone_ms'])}ms_isi{format_ms_token(condition['isi_ms'])}ms"
-            f"_numtones{condition['n_blocks']}.wav")
+def trial_index(band_index: int, condition: dict) -> int:
+    """Trial number 1-24 of a (band, condition) pair: band by band, then Kim condition (the harmonic-tau convention)."""
+    return band_index * len(KIM_CONDITION_FRAMES) + condition["index"]
+
+
+def wav_filename(index: int, center_hz: float, condition: dict) -> str:
+    """Trial WAV name with decimal dur / isi tokens, e.g. cst_kim8_toneclouds_01_fc572hz_dur133.333ms_isi33.333ms.wav."""
+    return (f"{DESIGN_NAME}_{index:02d}_fc{int(round(center_hz))}hz"
+            f"_dur{format_ms_token(condition['tone_ms'])}ms_isi{format_ms_token(condition['isi_ms'])}ms.wav")
 
 
 def build_masters() -> list:
@@ -202,11 +210,12 @@ def render_design(
     for band_index in (range(len(masters)) if bands is None else bands):
         for condition in conditions:
             freqs_hz = condition_frequencies(masters, band_index, condition)
-            filename = tonecloud_filename(band_index, centers_hz[band_index], condition)
+            index = trial_index(band_index, condition)
+            filename = wav_filename(index, centers_hz[band_index], condition)
             save_sequence_as_wav(render_trial(freqs_hz, condition), SAMPLE_RATE_HZ, str(out_dir / filename),
                                  subtype=WAV_SUBTYPE)
             trials.append({
-                "file": filename, "band": band_index + 1, "band_center_hz": centers_hz[band_index],
+                "file": filename, "index": index, "band": band_index + 1, "band_center_hz": centers_hz[band_index],
                 "condition": condition["index"], "tone_frames": condition["tone_frames"],
                 "isi_frames": condition["isi_frames"], "tone_ms": condition["tone_ms"], "isi_ms": condition["isi_ms"],
                 "n_tone_samples": condition["n_tone_samples"], "n_isi_samples": condition["n_isi_samples"],

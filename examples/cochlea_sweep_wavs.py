@@ -4,6 +4,7 @@ The WAV folder is stimuli/produced/<design name> (see stimuli/sweep_design_names
 models_output/<folder name>. Names it understands (parse_sweep_filename):
     harmonic_sweep_armA_01_rate6hz_dur167ms_isi83ms.wav        harmonic sweeps with silences (stimuli/render_harmonic_sweep_wavs.py)
     harmonic_tau_setA_01_f0100hz_dur100ms_isi67ms.wav          static harmonic tones, tau probe (stimuli/render_harmonic_tau_wavs.py)
+    cst_kim8_toneclouds_01_fc572hz_dur133.333ms_isi33.333ms.wav   CST tone clouds, Kim's 8 timing conditions (stimuli/render_cst_kim8_toneclouds_wavs.py)
     fmsweep_fc193.9hz_lo125.0hz_hi276.2hz_010cyc_0.50hz.wav   ERB 3-band design (stimuli/render_sweep_design_erb_wavs.py)
     fmsweep_fc774.6hz_shift0.55oct_017cyc_0.85hz.wav          earlier centered design
     silence_20s.wav                                            the silent trial
@@ -74,8 +75,16 @@ NARROWBAND_TAU_NAME_PATTERN = re.compile(
     r"^(?P<design>narrowband_tau_test)_(?P<index>\d{2})"
     r"_fc(?P<fc_hz>\d+(?:\.\d+)?)hz_dur(?P<tone_ms>\d+)ms_isi(?P<isi_ms>\d+)ms"
 )
+# CST experiment (stimuli/render_cst_kim8_toneclouds_wavs.py): tone clouds with Kim et al. 2024's timing conditions;
+# index 01-24 = band, then Kim condition; dur / isi keep their decimals (133.333 ms etc.), because the pipeline reads the
+# timing from the name; e.g.
+#   cst_kim8_toneclouds_09_fc885hz_dur133.333ms_isi866.667ms.wav
+CST_KIM8_NAME_PATTERN = re.compile(
+    r"^(?P<design>cst_kim8_toneclouds)_(?P<index>\d{2})"
+    r"_fc(?P<fc_hz>\d+(?:\.\d+)?)hz_dur(?P<tone_ms>\d+(?:\.\d+)?)ms_isi(?P<isi_ms>\d+(?:\.\d+)?)ms"
+)
 TONE_ISI_TRIAL_DURATION_S = 20.0
-TONE_ISI_LOWER_HZ = 125.0     # every tone sweeps the full band (f0 of the harmonic complex)
+TONE_ISI_LOWER_HZ = 125.0    # every tone sweeps the full band (f0 of the harmonic complex)
 TONE_ISI_UPPER_HZ = 800.0
 
 
@@ -143,6 +152,20 @@ def parse_sweep_filename(filename: str) -> dict:
             "centre_hz": float(narrowband_match.group("fc_hz")),
             "tone_ms": float(narrowband_match.group("tone_ms")),
             "isi_ms": float(narrowband_match.group("isi_ms")),
+            "trial_duration_s": TONE_ISI_TRIAL_DURATION_S,
+        }
+    cst_match = CST_KIM8_NAME_PATTERN.match(filename)
+    if cst_match is not None:
+        design = check_design_name(cst_match.group("design"))
+        return {
+            "stimulus_type": "cst_kim8_tone_clouds",
+            "design": design,
+            "design_label": design_label(design),
+            "condition_index": int(cst_match.group("index")),
+            "carrier": "tone_cloud",
+            "centre_hz": float(cst_match.group("fc_hz")),
+            "tone_ms": float(cst_match.group("tone_ms")),
+            "isi_ms": float(cst_match.group("isi_ms")),
             "trial_duration_s": TONE_ISI_TRIAL_DURATION_S,
         }
     tone_isi_match = TONE_ISI_NAME_PATTERN.match(filename)

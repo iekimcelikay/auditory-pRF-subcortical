@@ -16,6 +16,8 @@ Designs
                              (stimuli/render_harmonic_tau_wavs.py, run orders in stimuli/sweep_design_harmonic_complex.py)
     narrowband_tau_test      THROWAWAY test: 3-ERB noise bursts at 210/670/1640 Hz x 4 tone/ISI conditions x 2 = 24 trials;
                              compares template amplitude with harmonic_tau_setA (stimuli/render_narrowband_tau_wavs.py)
+    cst_kim8_toneclouds     CST experiment: tone clouds, 3 bands x Kim et al. 2024's 8 tone/ISI conditions = 24 trials
+                             (stimuli/render_cst_kim8_toneclouds_wavs.py); in CST_DESIGN_NAMES, not in DESIGN_NAMES
 
 The label of a design (``design_label``) is what plots and result metadata show, so that "armA" is never the only
 thing a reader sees. This module has no heavy imports (no numpy, no pipeline), so the cochlea runner, the renderer and
@@ -35,6 +37,12 @@ DESIGN_NAMES = ((ERB_DESIGN_NAME,) + tuple(f"{HARMONIC_DESIGN_PREFIX}{layout}" f
                 + TAU_DESIGN_NAMES + (NARROWBAND_TAU_DESIGN_NAME,))
 DEFAULT_DESIGN_NAME = ERB_DESIGN_NAME
 
+# CST-experiment designs (tone clouds with Kim et al. 2024's timing conditions, stimuli/render_cst_kim8_toneclouds_wavs.py).
+# Known to the name checks, labels and folder rules below, but NOT in DESIGN_NAMES: that tuple is the --design choice of
+# the AdapTrans recovery scripts, and ``get_design`` would send an unknown name to the harmonic-sweep run design.
+CST_KIM8_DESIGN_NAME = "cst_kim8_toneclouds"
+CST_DESIGN_NAMES = (CST_KIM8_DESIGN_NAME,)
+
 
 def harmonic_design_name(layout: str) -> str:
     """'A' -> 'harmonic_sweep_armA'."""
@@ -43,9 +51,9 @@ def harmonic_design_name(layout: str) -> str:
 
 
 def check_design_name(name: str) -> str:
-    """Return name if it is a known design, else raise ValueError listing the choices."""
-    if name not in DESIGN_NAMES:
-        raise ValueError(f"unknown design {name!r}; choose one of {DESIGN_NAMES}")
+    """Return name if it is a known design (sweep, tau or CST), else raise ValueError listing the choices."""
+    if name not in DESIGN_NAMES + CST_DESIGN_NAMES:
+        raise ValueError(f"unknown design {name!r}; choose one of {DESIGN_NAMES + CST_DESIGN_NAMES}")
     return name
 
 
@@ -58,6 +66,8 @@ def design_label(name: str) -> str:
         return f"Harmonic tones, Kim-grid set {name[len(TAU_DESIGN_PREFIX):]} x 3 f0 (tone/ISI, tau probe)"
     if name == NARROWBAND_TAU_DESIGN_NAME:
         return "Narrowband noise bursts (3 ERB) at 3 centres x 4 tone/ISI conditions x 2 (tau test)"
+    if name == CST_KIM8_DESIGN_NAME:
+        return "Tone clouds, 3 bands x Kim's 8 timing conditions (CST)"
     counts = HARMONIC_LAYOUT_COUNTS[name[len(HARMONIC_DESIGN_PREFIX):]]
     return f"Harmonic sweeps: {N_RATES} rates x {counts['n_tones']} tones x {counts['n_isis']} ISIs"
 
