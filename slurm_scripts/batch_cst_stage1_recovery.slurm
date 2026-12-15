@@ -32,6 +32,7 @@
 # Usage:  HRF=single_gamma_peak4 WEIGHTS_MODE=shared N_VOXELS=20 sbatch slurm_scripts/batch_cst_stage1_recovery.slurm   # first look
 #         HRF=single_gamma_peak4 WEIGHTS_MODE=shared N_VOXELS=300 sbatch slurm_scripts/batch_cst_stage1_recovery.slurm
 #         HRF=single_gamma_peak4 WEIGHTS_MODE=per_run N_VOXELS=300 sbatch slurm_scripts/batch_cst_stage1_recovery.slurm
+#         HRF=single_gamma_peak4 WEIGHTS_MODE=shared N_VOXELS=300 TSNR=20 sbatch slurm_scripts/batch_cst_stage1_recovery.slurm   # noisy
 
 : "${HRF:?set HRF=single_gamma_peak4 (the HRF of the bank, no default)}"
 : "${WEIGHTS_MODE:?set WEIGHTS_MODE=shared or per_run (open with the supervisor, no default)}"
@@ -52,12 +53,20 @@ module load Miniforge3
 export AUDITORY_PRF_ROOT=/scratch/ecelikay/workspace/auditory-pRF-subcortical
 cd $AUDITORY_PRF_ROOT
 
+# Optional noise: TSNR=20 adds additive noise of that temporal SNR per run (PmNoise composition NOISE_PRESET, default mid,
+# rescaled; the log prints the mean R2 of the true signal = the calibration read-out). Without TSNR: noiseless.
+NOISE_ARGS=""
+if [ -n "${TSNR:-}" ]; then
+    NOISE_ARGS="--tsnr $TSNR --noise-preset ${NOISE_PRESET:-mid}"
+fi
+
 conda run -n strf3.9 python -m auditory_prf.prf_pipeline.solver.cst_stage1_recovery \
     --hrf $HRF \
     --weights-mode $WEIGHTS_MODE \
     --n-voxels $N_VOXELS \
     --seed $SEED \
-    --workers $SLURM_CPUS_PER_TASK
+    --workers $SLURM_CPUS_PER_TASK \
+    $NOISE_ARGS
 PYTHON_STATUS=$?
 
 echo "==================================="
