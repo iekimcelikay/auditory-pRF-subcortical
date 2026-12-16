@@ -136,6 +136,76 @@ def score_prepared(prepared: dict, data_by_run: np.ndarray, *, weights_mode: str
             "betas": betas, "weights_mode": weights_mode}
 
 
+DEFAULT_BATCH_SIZE = 20          # noise draws scored together (working arrays ~ n_cand x n_runs x K x batch float64)
+
+
+def _score_batch(prepared: dict, data_batch: np.ndarray, weights_mode: str) -> tuple:
+    """Scores of one chunk of data sets, (batch, n_runs, n_tr) -> ((batch, n_cand) Pearson r, (batch, n_cand) R2).
+
+    The same normal-equation maths as ``score_prepared``, with a trailing batch axis: the cross terms ``X'y`` of all
+    data sets come from one matrix product per run, so the bank is read once for the whole batch.
+    """
+    x_by_run = prepared["x_by_run"]
+    n_runs, n_cand, n_channels, n_tr = x_by_run.shape
+    data = np.asarray(data_batch, dtype=float)[:, :, prepared["n_discard_tr"]:]                  # (b, n_runs, n_tr')
+    if prepared["projection"] is not None:
+        data = data @ prepared["projection"].T
+    data_sum = data.sum(axis=2).T[None, :, None, :]                                              # (1, n_runs, 1, b)
+    data_sum_sq = np.sum(data ** 2, axis=2).T[None]                                              # (1, n_runs, b)
+    total_sum_sq = data_sum_sq - data_sum[:, :, 0, :] ** 2 / n_tr                                # around the run mean
+
+    cross = np.stack([(x_by_run[run].reshape(n_cand * n_channels, n_tr) @ data[:, run, :].T)
+                      .reshape(n_cand, n_channels, -1) for run in range(n_runs)], axis=1)        # (n_cand, n_runs, K, b)
+    if weights_mode == "shared":
+        betas = np.einsum("ckl,clb->ckb", prepared["pinv_shared"], cross.sum(axis=1))            # (n_cand, K, b)
+        run_betas = np.broadcast_to(betas[:, None], cross.shape)
+    else:
+        run_betas = np.einsum("crkl,crlb->crkb", prepared["pinv_per_run"], cross)
+
+    residual_sum_sq = (data_sum_sq - 2.0 * np.einsum("crkb,crkb->crb", run_betas, cross)
+                       + np.einsum("crkb,crkl,crlb->crb", run_betas, prepared["gram"], run_betas, optimize=True))
+    covariance = np.einsum("crkb,crkb->crb", run_betas, cross - prepared["x_mean"][..., None] * data_sum)
+    prediction_sum_sq = np.maximum(
+        np.einsum("crkb,crkl,crlb->crb", run_betas, prepared["gram_centered"], run_betas, optimize=True), 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):                                         # a flat prediction gives nan
+        pearson = covariance / np.sqrt(prediction_sum_sq * total_sum_sq)
+    return pearson.mean(axis=1).T, (1.0 - residual_sum_sq / total_sum_sq).mean(axis=1).T
+
+
+def score_prepared_batch(prepared: dict, data_batch: np.ndarray, *, weights_mode: str,
+                         batch_size: int = DEFAULT_BATCH_SIZE) -> dict:
+    """Score many data sets (e.g. noise draws of one voxel) against the whole prepared bank.
+
+    Parameters
+    ----------
+    prepared : dict
+        ``prepare_bank`` output.
+    data_batch : np.ndarray, shape (n_data, n_runs, n_tr)
+        Data sets to score (all TRs; the opening ones are dropped here).
+    weights_mode : {"shared", "per_run"}
+    batch_size : int
+        Data sets handled per matrix product (memory only; the scores do not depend on it).
+
+    Returns
+    -------
+    dict
+        ``mean_pearson_r`` and ``mean_r2_cod``, each (n_data, n_cand); ``weights_mode``. The weights ``betas`` are
+        not returned here (use ``score_prepared`` for them).
+    """
+    if weights_mode not in WEIGHTS_MODES:
+        raise ValueError(f"weights_mode must be one of {WEIGHTS_MODES}, got {weights_mode!r}")
+    if data_batch.ndim != 3 or data_batch.shape[1:] != (prepared["n_runs"], prepared["n_tr"]):
+        raise ValueError(f"data must be (n_data, n_runs, n_tr) = (*, {prepared['n_runs']}, {prepared['n_tr']}), "
+                         f"got {data_batch.shape}")
+    pearson_parts, r2_parts = [], []
+    for start in range(0, data_batch.shape[0], batch_size):
+        pearson, r2 = _score_batch(prepared, data_batch[start:start + batch_size], weights_mode)
+        pearson_parts.append(pearson)
+        r2_parts.append(r2)
+    return {"mean_pearson_r": np.concatenate(pearson_parts), "mean_r2_cod": np.concatenate(r2_parts),
+            "weights_mode": weights_mode}
+
+
 def score_bank(
     regressors: np.ndarray,
     data_by_run: np.ndarray,

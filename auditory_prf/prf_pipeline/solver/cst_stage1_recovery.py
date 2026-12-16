@@ -19,6 +19,7 @@ Output next to the bank: stage1_recovery_<weights_mode>_seed<seed>.npz (ground t
 import argparse
 import json
 import time
+from multiprocessing import Pool
 from pathlib import Path
 from typing import Optional, Sequence
 
@@ -26,7 +27,7 @@ import numpy as np
 
 from auditory_prf.prf_pipeline.cst_bold_stage import WEIGHTS_MODES
 from auditory_prf.prf_pipeline.solver import cst_noise
-from auditory_prf.prf_pipeline.solver.cst_stage1_scorer import prepare_bank, score_prepared
+from auditory_prf.prf_pipeline.solver.cst_stage1_scorer import prepare_bank, score_prepared, score_prepared_batch
 
 METRIC_PARAMETERS = ("cf_hz", "alpha", "tau_ms", "n")
 DEFAULT_N_VOXELS = 300                    # Kim: 300 pRFs per model
@@ -104,17 +105,110 @@ def run_stage1_recovery(
             "metrics_r2": recovery_metrics(true, recovered_r2)}
 
 
+_REPEAT_CONTEXT: dict = {}
+
+
+def _score_voxel_repeats(voxel: int) -> tuple:
+    """Worker task: noise draws of one voxel scored against the whole bank.
+
+    Returns (best_index_pearson (R,), best_index_r2 (R,), best_pearson_r (R,), mean R2 of the true signal)."""
+    context = _REPEAT_CONTEXT
+    clean = context["scaled_clean_data"][voxel]                                                  # (n_runs, n_tr)
+    noise = context["noise"]
+    draws = cst_noise.draw_voxel_noise_repeats(voxel, context["n_repeats"], clean.shape[0], clean.shape[1],
+                                               noise["tr_s"], preset=noise["preset"], tsnr=noise["tsnr"],
+                                               seed=noise["seed"])
+    noisy = clean[None] + draws                                                                  # (R, n_runs, n_tr)
+    scores = score_prepared_batch(context["prepared"], noisy, weights_mode=context["weights_mode"])
+    r2_of_truth = cst_noise.ground_truth_r2(np.broadcast_to(clean, noisy.shape), noisy,
+                                            projection=context["projection"], n_discard_tr=context["n_discard_tr"])
+    return (np.nanargmax(scores["mean_pearson_r"], axis=1), np.nanargmax(scores["mean_r2_cod"], axis=1),
+            np.nanmax(scores["mean_pearson_r"], axis=1), r2_of_truth)
+
+
+def run_stage1_repeats(
+    bank: dict,
+    scaled_clean_data: np.ndarray,
+    true_params: dict,
+    cf_list_hz: np.ndarray,
+    *,
+    weights_mode: str,
+    noise: dict,
+    n_repeats: int,
+    projection: Optional[np.ndarray] = None,
+    n_discard_tr: int = 0,
+    workers: int = 1,
+) -> dict:
+    """Stage-1 recovery with many noise draws per voxel (the AdapTrans "N repeats per voxel").
+
+    Every voxel is synthesised once (``scaled_clean_data``, already in fractions of the mean); each of its
+    ``n_repeats`` noise draws is scored against the whole bank in one batched pass, and the best candidate of each
+    draw is the estimate. The Kim metrics pool all voxel-draw pairs.
+
+    Parameters
+    ----------
+    bank, true_params, cf_list_hz, weights_mode, projection, n_discard_tr
+        As in ``run_stage1_recovery``.
+    scaled_clean_data : np.ndarray, shape (n_voxels, n_runs, n_tr)
+        Noiseless BOLD times the global signal scale (``cst_noise.add_noise`` returns it).
+    noise : dict
+        ``preset``, ``tsnr``, ``tr_s``, ``seed`` for ``cst_noise.draw_voxel_noise_repeats``.
+    n_repeats : int
+        Noise draws per voxel.
+    workers : int
+        Processes (one voxel at a time each); the result does not depend on it.
+
+    Returns
+    -------
+    dict
+        ``best_index_pearson``, ``best_index_r2``, ``best_pearson_r`` (n_voxels, n_repeats); ``true``
+        {parameter: (n_voxels,)}; ``recovered_pearson`` / ``recovered_r2`` {parameter: (n_voxels, n_repeats)};
+        ``metrics_pearson`` / ``metrics_r2`` (pooled over voxel-draw pairs); ``mean_r2_of_ground_truth`` (the
+        calibration read-out, mean over voxels, runs and draws); ``n_repeats``.
+    """
+    n_voxels = scaled_clean_data.shape[0]
+    if any(len(values) != n_voxels for values in true_params.values()):
+        raise ValueError(f"n_voxels mismatch: data has {n_voxels} rows, parameters have "
+                         f"{ {name: len(values) for name, values in true_params.items()} }")
+    _REPEAT_CONTEXT.clear()
+    _REPEAT_CONTEXT.update({"prepared": prepare_bank(bank["regressors"], projection=projection,
+                                                      n_discard_tr=n_discard_tr),
+                            "scaled_clean_data": scaled_clean_data, "noise": noise, "n_repeats": n_repeats,
+                            "weights_mode": weights_mode, "projection": projection, "n_discard_tr": n_discard_tr})
+    if workers <= 1:
+        outputs = [_score_voxel_repeats(voxel) for voxel in range(n_voxels)]
+    else:
+        with Pool(workers) as pool:                      # forked after the bank is prepared: workers share it read-only
+            outputs = pool.map(_score_voxel_repeats, range(n_voxels), chunksize=1)
+    best_pearson = np.array([output[0] for output in outputs])
+    best_r2 = np.array([output[1] for output in outputs])
+    best_r = np.array([output[2] for output in outputs])
+    mean_r2_of_truth = float(np.mean([output[3] for output in outputs]))
+    _REPEAT_CONTEXT.clear()
+
+    true = {"cf_hz": np.asarray(cf_list_hz, dtype=float)[np.asarray(true_params["cf_index"], dtype=int)],
+            **{name: np.asarray(true_params[name], dtype=float) for name in ("alpha", "tau_ms", "n")}}
+    recovered_pearson = {name: np.asarray(bank[name])[best_pearson] for name in METRIC_PARAMETERS}
+    recovered_r2 = {name: np.asarray(bank[name])[best_r2] for name in METRIC_PARAMETERS}
+    pooled_true = {name: np.repeat(values, n_repeats) for name, values in true.items()}
+    return {"best_index_pearson": best_pearson, "best_index_r2": best_r2, "best_pearson_r": best_r, "true": true,
+            "recovered_pearson": recovered_pearson, "recovered_r2": recovered_r2,
+            "metrics_pearson": recovery_metrics(pooled_true, {n: v.ravel() for n, v in recovered_pearson.items()}),
+            "metrics_r2": recovery_metrics(pooled_true, {n: v.ravel() for n, v in recovered_r2.items()}),
+            "mean_r2_of_ground_truth": mean_r2_of_truth, "n_repeats": n_repeats}
+
+
 def save_result(result: dict, out_stem: Path, settings: dict, elapsed_s: float) -> None:
     """Per-voxel table (.npz) and the summary (.json), written next to the bank."""
     flat = {"best_index_pearson": result["best_index_pearson"], "best_index_r2": result["best_index_r2"],
             "best_pearson_r": result["best_pearson_r"]}
     for group in ("true", "recovered_pearson", "recovered_r2"):
         flat.update({f"{group}_{name}": values for name, values in result[group].items()})
-    np.savez(out_stem.with_suffix(".npz"), **flat)
+    np.savez(Path(f"{out_stem}.npz"), **flat)               # not with_suffix: the stem has dots (..._tsnr57.5_rep1000)
     summary = {"settings": settings, "elapsed_s": elapsed_s, "metrics_pearson": result["metrics_pearson"],
                "metrics_r2": result["metrics_r2"],
                "median_best_pearson_r": float(np.median(result["best_pearson_r"]))}
-    out_stem.with_suffix(".json").write_text(json.dumps(summary, indent=2))
+    Path(f"{out_stem}.json").write_text(json.dumps(summary, indent=2))
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
@@ -132,6 +226,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--workers", type=int, default=1, help="processes for the voxel synthesis")
     parser.add_argument("--tsnr", type=float, default=None, help="temporal SNR of each run (20 = main level); "
                                                                  "omit for no noise")
+    parser.add_argument("--n-repeats", type=int, default=1,
+                        help="noise draws per voxel (AdapTrans used 1,000); 1 reproduces the older one-draw runs; "
+                             "only with --tsnr")
     parser.add_argument("--noise-preset", default=cst_noise.DEFAULT_PRESET, choices=["low", "mid", "high"],
                         help="PmNoise composition rescaled to the tSNR (assistant's default: mid)")
     parser.add_argument("--bank-dir", type=Path, default=None, help="default <grid dir of the design>/hrf_<name>")
@@ -159,23 +256,26 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     n_tr = bank["regressors"].shape[2]
     projection = highpass_projection(n_tr - DEFAULT_N_DISCARD_TR, TR_S, DEFAULT_HIGHPASS_CUTOFF_S)
     noise_settings = {"noise": "none"}
-    if args.tsnr is not None:                           # additive tSNR noise, repo convention (cst_noise.py docstring)
+    start_s = time.time()
+    if args.tsnr is None:
+        result = run_stage1_recovery(bank, data, params, cf_list_hz, weights_mode=args.weights_mode,
+                                     projection=projection, n_discard_tr=DEFAULT_N_DISCARD_TR)
+    else:                                               # additive tSNR noise, repo convention (cst_noise.py docstring)
         best_case = cst_noise.cst_best_case_peak_to_peak(bank["regressors"], ground_truth.TRUE_BETAS,
                                                          n_discard_tr=DEFAULT_N_DISCARD_TR)
         signal_scale = cst_noise.signal_scale_for_best_case(best_case)
-        data, scaled_clean = cst_noise.add_noise(data, signal_scale, preset=args.noise_preset, tsnr=args.tsnr,
-                                                 tr_s=TR_S, seed=args.seed)
-        r2_of_truth = cst_noise.ground_truth_r2(scaled_clean, data, projection=projection,
-                                                n_discard_tr=DEFAULT_N_DISCARD_TR)
-        noise_settings = {"noise": "tsnr", "tsnr": args.tsnr, "noise_preset": args.noise_preset,
-                          "best_case_peak_to_peak": best_case, "signal_scale": signal_scale,
-                          "mean_r2_of_ground_truth": r2_of_truth}
-        out_stem = bank_dir / f"stage1_recovery_{args.weights_mode}_seed{args.seed}_tsnr{args.tsnr:g}"
+        noise = {"preset": args.noise_preset, "tsnr": args.tsnr, "tr_s": TR_S, "seed": args.seed}
+        suffix = f"_tsnr{args.tsnr:g}" + (f"_rep{args.n_repeats}" if args.n_repeats > 1 else "")
+        out_stem = bank_dir / f"stage1_recovery_{args.weights_mode}_seed{args.seed}{suffix}"
         print(f"noise: tSNR {args.tsnr:g}, preset {args.noise_preset}, best-case p2p {best_case:.4g}, "
-              f"signal scale {signal_scale:.3g}, mean R2 of the true signal {r2_of_truth:.3f}", flush=True)
-    start_s = time.time()
-    result = run_stage1_recovery(bank, data, params, cf_list_hz, weights_mode=args.weights_mode,
-                                 projection=projection, n_discard_tr=DEFAULT_N_DISCARD_TR)
+              f"signal scale {signal_scale:.3g}, {args.n_repeats} noise draws per voxel", flush=True)
+        result = run_stage1_repeats(bank, signal_scale * data, params, cf_list_hz, weights_mode=args.weights_mode,
+                                    noise=noise, n_repeats=args.n_repeats, projection=projection,
+                                    n_discard_tr=DEFAULT_N_DISCARD_TR, workers=args.workers)
+        noise_settings = {"noise": "tsnr", "tsnr": args.tsnr, "noise_preset": args.noise_preset,
+                          "n_repeats": args.n_repeats, "best_case_peak_to_peak": best_case,
+                          "signal_scale": signal_scale, "mean_r2_of_ground_truth": result["mean_r2_of_ground_truth"]}
+        print(f"mean R2 of the true signal {result['mean_r2_of_ground_truth']:.4f}", flush=True)
     scoring_s = time.time() - start_s
     settings = {"hrf": args.hrf, "weights_mode": args.weights_mode, "n_voxels": args.n_voxels, "seed": args.seed,
                 "true_betas": list(ground_truth.TRUE_BETAS), "n_discard_tr": DEFAULT_N_DISCARD_TR,

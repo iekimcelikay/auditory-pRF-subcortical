@@ -100,6 +100,37 @@ def draw_noise(
     return draws
 
 
+def draw_voxel_noise_repeats(
+    voxel: int,
+    n_repeats: int,
+    n_runs: int,
+    n_tr: int,
+    tr_s: float,
+    *,
+    preset: str,
+    tsnr: float,
+    seed: int,
+    jitter: Sequence[float] = DEFAULT_NOISE_JITTER,
+) -> np.ndarray:
+    """``n_repeats`` independent noise realisations of one voxel (all its runs), scaled to a temporal SD of 1 / tsnr.
+
+    Repeat 0 uses the same seeds as ``draw_noise`` (so a one-repeat run reproduces the older single-draw runs);
+    repeats 1, 2, ... add the repeat number to the seed, so every (voxel, run, repeat) is an independent draw.
+
+    Returns
+    -------
+    np.ndarray, shape (n_repeats, n_runs, n_tr)
+    """
+    factor = (1.0 / tsnr) / _preset_rms(preset, n_tr, float(tr_s), tuple(jitter))
+    draws = np.empty((n_repeats, n_runs, n_tr))
+    for repeat in range(n_repeats):
+        for run in range(n_runs):
+            entropy = [seed, voxel, run] if repeat == 0 else [seed, voxel, run, repeat]
+            draw_seed = np.random.SeedSequence(entropy).generate_state(1)[0]
+            draws[repeat, run] = factor * _pm_noise_values(preset, n_tr, tr_s, jitter, draw_seed)
+    return draws
+
+
 def add_noise(
     clean_data: np.ndarray,
     signal_scale: float,

@@ -403,10 +403,14 @@ def _apply_jitter(values: np.ndarray, std: float, rng: np.random.Generator) -> n
 def plot_recovery(true_params: np.ndarray, recovered_params: np.ndarray, save_path: Path,
                    param_names: list = PARAM_NAMES, jitter_frac: float = 0.01,
                    jitter_seed: int = 0, shuffle_draw_order: bool = True,
-                   design_label: Optional[str] = None) -> None:
+                   design_label: Optional[str] = None, show_legend: bool = True,
+                   grid_levels: Optional[list] = None) -> None:
     """Per-parameter recovery scatter: true (y) vs. recovered (x), unity line.
 
     ``design_label`` (e.g. 'Harmonic sweeps: 3 rates x 2 tones x 4 ISIs') becomes the figure title; None = no title.
+    ``show_legend=False`` drops the GT-combo legend (for hundreds of continuously drawn voxels, e.g. the CST recovery).
+    ``grid_levels`` (one array of levels per parameter) puts the grey grid lines there instead of at every distinct true
+    value: for a continuously drawn ground truth the lines belong at the candidate-grid levels the estimates land on.
 
     Points are colored by ground-truth combo index, consistently across all
     panels — so a point's color identifies which combo (and therefore which
@@ -456,18 +460,19 @@ def plot_recovery(true_params: np.ndarray, recovered_params: np.ndarray, save_pa
         lo = min(true_vals_all.min(), est_vals_all.min())
         hi = max(true_vals_all.max(), est_vals_all.max())
         ax.plot([lo, hi], [lo, hi], "--", color="black", linewidth=1, zorder=0)
-        _draw_true_value_grid(ax, true_params[:, p])
+        _draw_true_value_grid(ax, true_params[:, p] if grid_levels is None else np.asarray(grid_levels[p]))
         ax.set_xlabel(f"recovered {name}")
         ax.set_ylabel(f"true {name}")
         ax.set_title(name)
 
     # Proxy handles: with a single shuffled scatter() call there are no per-combo artists to label.
-    handles = [Line2D([], [], marker="o", linestyle="", markersize=3, color=colors[gt_i])
-               for gt_i in range(n_gt_combos)]
-    labels = [f"GT {gt_i}" for gt_i in range(n_gt_combos)]
-    fig.legend(handles, labels, loc="center left", bbox_to_anchor=(1.0, 0.5),
-               fontsize=7, title="GT combo",
-               ncol=max(1, int(np.ceil(n_gt_combos / 20))))
+    if show_legend:
+        handles = [Line2D([], [], marker="o", linestyle="", markersize=3, color=colors[gt_i])
+                   for gt_i in range(n_gt_combos)]
+        labels = [f"GT {gt_i}" for gt_i in range(n_gt_combos)]
+        fig.legend(handles, labels, loc="center left", bbox_to_anchor=(1.0, 0.5),
+                   fontsize=7, title="GT combo",
+                   ncol=max(1, int(np.ceil(n_gt_combos / 20))))
 
     plt.tight_layout()
     label_only_suptitle(fig, design_label)

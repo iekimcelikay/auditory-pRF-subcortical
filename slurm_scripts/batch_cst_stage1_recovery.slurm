@@ -6,7 +6,7 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=32G
-#SBATCH --time=01:00:00
+#SBATCH --time=03:00:00
 #SBATCH --output=/scratch/ecelikay/workspace/auditory-pRF-subcortical/outputs_terminal/cst_stage1_recovery_%j.out
 #SBATCH --error=/scratch/ecelikay/workspace/auditory-pRF-subcortical/outputs_terminal/cst_stage1_recovery_%j.err
 #SBATCH --mail-type=ALL
@@ -50,14 +50,19 @@ echo "==================================="
 # Load required modules
 module load Miniforge3
 
+# one BLAS thread per worker process (the voxels are spread over --workers processes)
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+
 export AUDITORY_PRF_ROOT=/scratch/ecelikay/workspace/auditory-pRF-subcortical
 cd $AUDITORY_PRF_ROOT
 
 # Optional noise: TSNR=20 adds additive noise of that temporal SNR per run (PmNoise composition NOISE_PRESET, default mid,
-# rescaled; the log prints the mean R2 of the true signal = the calibration read-out). Without TSNR: noiseless.
+# rescaled; the log prints the mean R2 of the true signal = the calibration read-out). N_REPEATS = noise draws per voxel
+# (default 1000 like AdapTrans; N_REPEATS=1 reproduces the older one-draw runs; try N_REPEATS=20 first to time it).
+# Without TSNR: noiseless.
 NOISE_ARGS=""
 if [ -n "${TSNR:-}" ]; then
-    NOISE_ARGS="--tsnr $TSNR --noise-preset ${NOISE_PRESET:-mid}"
+    NOISE_ARGS="--tsnr $TSNR --noise-preset ${NOISE_PRESET:-mid} --n-repeats ${N_REPEATS:-1000}"
 fi
 
 conda run -n strf3.9 python -m auditory_prf.prf_pipeline.solver.cst_stage1_recovery \
