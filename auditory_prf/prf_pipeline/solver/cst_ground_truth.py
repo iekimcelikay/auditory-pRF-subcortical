@@ -13,6 +13,7 @@ Ranges (defaults, all parameters of the functions):
         (rows inside the 450-1600 Hz stimulus band) is kept for a band-restricted or bell-shaped draw later.
 The bank (``cst_grid_bank``) is not used: a continuous voxel needs its own forward-model run for all 24 runs.
 """
+import os
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Optional, Sequence
@@ -155,6 +156,11 @@ def synthesize_voxels(context: dict, params: dict, out_path: Optional[Path] = No
         with Pool(workers, initializer=_worker_init, initargs=(context,)) as pool:
             data = np.array(pool.map(_worker_task, voxel_params, chunksize=1))
     if out_path is not None:
-        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
-        np.savez(out_path, data=data, **params)
+        out_path = Path(out_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        # Atomic: jobs of the same seed (e.g. two noise levels at once) write this identical file at the same time,
+        # so write a temporary file with a unique name and rename it onto the final name.
+        tmp_path = out_path.with_name(f"{out_path.stem}.{os.getpid()}.tmp.npz")
+        np.savez(tmp_path, data=data, **params)
+        os.replace(tmp_path, out_path)
     return data
