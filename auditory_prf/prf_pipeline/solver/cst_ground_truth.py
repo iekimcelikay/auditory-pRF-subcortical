@@ -82,6 +82,7 @@ def synthesize_voxel(
     tau_ms: float,
     n: float,
     true_betas: Sequence[float] = TRUE_BETAS,
+    drive_scale: float = 1.0,
 ) -> np.ndarray:
     """Noiseless BOLD of one voxel for all runs: ``b_sus * sustained + b_tran * transient`` at the TR.
 
@@ -93,6 +94,10 @@ def synthesize_voxel(
         The voxel's parameters.
     true_betas : sequence of float
         (b_sus, b_tran), default (1, 1).
+    drive_scale : float
+        K: the drive is divided by it (Kim's 0-1 drive scale, ``cst_drive_scale``). Every CST output then scales by
+        exactly K**(-n), applied here instead of re-running the forward model on a divided drive (tested to agree).
+        Default 1.0 = the drive in spikes/s as before.
 
     Returns
     -------
@@ -103,7 +108,7 @@ def synthesize_voxel(
     regressors = cst_forward_runs(per_seq, context["run_designs"], context["total_run_dur_s"], tau_ms, n,
                                   context["hrf_kernel"], context["tr_s"], context["silence_seq_id"])
     assert regressors.shape[0] == context["n_runs"] and regressors.shape[2] == len(true_betas), regressors.shape
-    return regressors @ np.asarray(true_betas, dtype=float)
+    return (regressors @ np.asarray(true_betas, dtype=float)) * drive_scale ** (-n)
 
 
 _WORKER_CONTEXT: dict = {}
@@ -114,10 +119,12 @@ def _worker_init(context: dict) -> None:
 
 
 def _worker_task(voxel_params: tuple) -> np.ndarray:
-    return synthesize_voxel(_WORKER_CONTEXT, *voxel_params)
+    cf_index, alpha, tau_ms, n, drive_scale = voxel_params
+    return synthesize_voxel(_WORKER_CONTEXT, cf_index, alpha, tau_ms, n, drive_scale=drive_scale)
 
 
-def synthesize_voxels(context: dict, params: dict, out_path: Optional[Path] = None, workers: int = 1) -> np.ndarray:
+def synthesize_voxels(context: dict, params: dict, out_path: Optional[Path] = None, workers: int = 1,
+                      drive_scales: Optional[np.ndarray] = None) -> np.ndarray:
     """Noiseless BOLD of every drawn voxel; saved with its parameters when ``out_path`` is given.
 
     Parameters
@@ -129,15 +136,21 @@ def synthesize_voxels(context: dict, params: dict, out_path: Optional[Path] = No
         ``.npz`` with ``data`` (n_voxels, n_runs, n_tr) and the four parameter arrays.
     workers : int
         Processes (one voxel at a time each); the result does not depend on it.
+    drive_scales : np.ndarray, shape (n_voxels,), optional
+        K per voxel (``cst_drive_scale``); None = 1 for every voxel.
 
     Returns
     -------
     np.ndarray, shape (n_voxels, n_runs, n_tr)
     """
+    n_voxels = len(params["cf_index"])
+    scales = np.ones(n_voxels) if drive_scales is None else np.asarray(drive_scales, dtype=float)
+    assert scales.shape == (n_voxels,), scales.shape
     voxel_params = [(int(params["cf_index"][voxel]), float(params["alpha"][voxel]), float(params["tau_ms"][voxel]),
-                     float(params["n"][voxel])) for voxel in range(len(params["cf_index"]))]
+                     float(params["n"][voxel]), float(scales[voxel])) for voxel in range(n_voxels)]
     if workers <= 1:
-        data = np.array([synthesize_voxel(context, *one_voxel) for one_voxel in voxel_params])
+        data = np.array([synthesize_voxel(context, cf, alpha, tau, n, drive_scale=scale)
+                         for cf, alpha, tau, n, scale in voxel_params])
     else:
         with Pool(workers, initializer=_worker_init, initargs=(context,)) as pool:
             data = np.array(pool.map(_worker_task, voxel_params, chunksize=1))

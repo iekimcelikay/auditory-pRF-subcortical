@@ -213,6 +213,7 @@ def save_result(result: dict, out_stem: Path, settings: dict, elapsed_s: float) 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     from auditory_prf.prf_pipeline.run_assembly_sweeps import load_raw_psths
+    from auditory_prf.prf_pipeline.solver import cst_drive_scale as drive_scale
     from auditory_prf.prf_pipeline.solver import cst_grid_bank as grid_bank
     from auditory_prf.prf_pipeline.solver import cst_ground_truth as ground_truth
     from auditory_prf.prf_pipeline.solver.highpass import highpass_projection
@@ -231,6 +232,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                              "only with --tsnr")
     parser.add_argument("--noise-preset", default=cst_noise.DEFAULT_PRESET, choices=["low", "mid", "high"],
                         help="PmNoise composition rescaled to the tSNR (assistant's default: mid)")
+    parser.add_argument("--drive-normalisation", choices=["max_per_alpha", "none"], default="max_per_alpha",
+                        help="max_per_alpha (default, decided 2026-12-18): divide the drive by the largest drive value over "
+                             "all CF rows and stimuli at that alpha, i.e. Kim's 0-1 drive scale (cst_drive_scale.py); "
+                             "none = the drive in spikes/s as in the earlier runs")
     parser.add_argument("--bank-dir", type=Path, default=None, help="default <grid dir of the design>/hrf_<name>")
     parser.add_argument("--results-dir", type=Path, default=Path(combined_dir(CST_KIM8_DESIGN_NAME)))
     args = parser.parse_args(argv)
@@ -245,11 +250,28 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     print(f"bank {bank['regressors'].shape}, {args.n_voxels} voxels, CF rows 0-{len(cf_list_hz) - 1} "
           f"({cf_list_hz.min():.0f}-{cf_list_hz.max():.0f} Hz), weights_mode {args.weights_mode}", flush=True)
 
-    out_stem = bank_dir / f"stage1_recovery_{args.weights_mode}_seed{args.seed}"
     params = ground_truth.draw_ground_truth_params(args.n_voxels, args.seed, all_cf_indices)
+    voxel_scales, candidate_scale, drive_settings, norm_suffix = None, None, {"drive_normalisation": "none"}, ""
+    if args.drive_normalisation == "max_per_alpha":
+        # Kim's 0-1 drive scale. The stage-1 fit is scale-free per candidate, so the bank is used as it is; only the
+        # simulated voxels and the best-case amplitude (signal scale) get the factor K(alpha)**(-n) (cst_drive_scale.py)
+        alpha_low, alpha_high = min(params["alpha"].min(), bank["alpha"].min()), max(params["alpha"].max(), bank["alpha"].max())
+        alpha_grid = np.round(np.arange(np.floor(alpha_low * 10) / 10, np.ceil(alpha_high * 10) / 10 + 1e-9, 0.1), 2)
+        start_s = time.time()
+        peak_grid = drive_scale.drive_peak_by_alpha(raw_psth_by_seq, cf_list_hz, alpha_grid, grid_bank.SILENCE_SEQ_ID,
+                                                    context["chunk_margin_ms"])
+        voxel_scales = drive_scale.interpolate_drive_peak(params["alpha"], alpha_grid, peak_grid)
+        candidate_scale = drive_scale.interpolate_drive_peak(bank["alpha"], alpha_grid, peak_grid) ** (-bank["n"])
+        drive_settings = {"drive_normalisation": "max_per_alpha", "drive_peak_alpha_grid": alpha_grid.tolist(),
+                          "drive_peak_spikes_per_s": peak_grid.tolist()}
+        norm_suffix = "_dnorm"
+        print(f"drive normalisation: K(alpha) from {peak_grid.max():.1f} (alpha {alpha_grid[peak_grid.argmax()]:g}) to "
+              f"{peak_grid.min():.1f} spikes/s over alpha {alpha_grid[0]:g}-{alpha_grid[-1]:g} "
+              f"({time.time() - start_s:.0f} s)", flush=True)
+    out_stem = bank_dir / f"stage1_recovery_{args.weights_mode}_seed{args.seed}{norm_suffix}"
     start_s = time.time()
-    data = ground_truth.synthesize_voxels(context, params, out_path=bank_dir / f"ground_truth_seed{args.seed}.npz",
-                                          workers=args.workers)
+    data = ground_truth.synthesize_voxels(context, params, out_path=bank_dir / f"ground_truth_seed{args.seed}{norm_suffix}.npz",
+                                          workers=args.workers, drive_scales=voxel_scales)
     synthesis_s = time.time() - start_s
     print(f"synthesised {args.n_voxels} voxels in {synthesis_s:.0f} s", flush=True)
 
@@ -262,11 +284,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                                      projection=projection, n_discard_tr=DEFAULT_N_DISCARD_TR)
     else:                                               # additive tSNR noise, repo convention (cst_noise.py docstring)
         best_case = cst_noise.cst_best_case_peak_to_peak(bank["regressors"], ground_truth.TRUE_BETAS,
-                                                         n_discard_tr=DEFAULT_N_DISCARD_TR)
+                                                         n_discard_tr=DEFAULT_N_DISCARD_TR,
+                                                         candidate_scale=candidate_scale)
         signal_scale = cst_noise.signal_scale_for_best_case(best_case)
         noise = {"preset": args.noise_preset, "tsnr": args.tsnr, "tr_s": TR_S, "seed": args.seed}
         suffix = f"_tsnr{args.tsnr:g}" + (f"_rep{args.n_repeats}" if args.n_repeats > 1 else "")
-        out_stem = bank_dir / f"stage1_recovery_{args.weights_mode}_seed{args.seed}{suffix}"
+        out_stem = bank_dir / f"stage1_recovery_{args.weights_mode}_seed{args.seed}{norm_suffix}{suffix}"
         print(f"noise: tSNR {args.tsnr:g}, preset {args.noise_preset}, best-case p2p {best_case:.4g}, "
               f"signal scale {signal_scale:.3g}, {args.n_repeats} noise draws per voxel", flush=True)
         result = run_stage1_repeats(bank, signal_scale * data, params, cf_list_hz, weights_mode=args.weights_mode,
@@ -279,7 +302,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     scoring_s = time.time() - start_s
     settings = {"hrf": args.hrf, "weights_mode": args.weights_mode, "n_voxels": args.n_voxels, "seed": args.seed,
                 "true_betas": list(ground_truth.TRUE_BETAS), "n_discard_tr": DEFAULT_N_DISCARD_TR,
-                "highpass_cutoff_s": DEFAULT_HIGHPASS_CUTOFF_S, "tr_s": TR_S, **noise_settings,
+                "highpass_cutoff_s": DEFAULT_HIGHPASS_CUTOFF_S, "tr_s": TR_S, **drive_settings, **noise_settings,
                 "synthesis_s": synthesis_s}
     save_result(result, out_stem, settings, scoring_s)
     print(f"scored in {scoring_s:.0f} s", flush=True)

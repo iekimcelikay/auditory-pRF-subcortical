@@ -30,6 +30,7 @@ def cst_best_case_peak_to_peak(
     true_betas: Sequence[float] = (1.0, 1.0),
     n_discard_tr: int = 0,
     candidate_chunk_size: int = 512,
+    candidate_scale: Optional[np.ndarray] = None,
 ) -> float:
     """Largest peak-to-peak (max - min over the analysed TRs of one run) of any candidate's voxel, in model units.
 
@@ -42,6 +43,9 @@ def cst_best_case_peak_to_peak(
         Opening TRs left out (the start-up transient would inflate the range).
     candidate_chunk_size : int
         Candidates handled at a time (memory only).
+    candidate_scale : np.ndarray, shape (n_cand,), optional
+        A factor per candidate applied before the range is taken (the drive normalisation K(alpha)**(-n),
+        ``cst_drive_scale``); None = no factor.
 
     Returns
     -------
@@ -51,6 +55,8 @@ def cst_best_case_peak_to_peak(
     best = 0.0
     for start in range(0, bank_regressors.shape[0], candidate_chunk_size):
         voxels = np.asarray(bank_regressors[start:start + candidate_chunk_size], dtype=float)[:, :, n_discard_tr:] @ betas
+        if candidate_scale is not None:
+            voxels = voxels * np.asarray(candidate_scale[start:start + candidate_chunk_size], dtype=float)[:, None, None]
         best = max(best, float((voxels.max(axis=2) - voxels.min(axis=2)).max()))
     return best
 
